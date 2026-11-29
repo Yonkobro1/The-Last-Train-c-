@@ -12,4 +12,8 @@ void displayRoomExits();
 void displayActionFeedback(const char* message, bool isSuccess);
 void displayFinalOutcome();
 
+void ensureProjectWorkingDirectory();
+void showGuiStartupError(const char* message);
+int runGuiSimulation(const char* savePath, const char* summaryPath);
+
 #endif

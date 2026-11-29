@@ -3,6 +3,8 @@
 #include "logger.h"
 #include "simulator.h"
 #include "state.h"
+#include "util.h"
+#include "viewer_iface.h"
 #include <iostream>
 
 using namespace std;
@@ -63,27 +65,41 @@ int g_auditScore[MAX_AUDIT];
 char g_auditResults[MAX_AUDIT][MAX_MSG_LEN];
 
 int main() {
+    ensureProjectWorkingDirectory();
     initDefaultGameState();
 
     if (!loadBuildingMap(DEFAULT_MAP_PATH)) {
-        cerr << "Fatal Error: Failed to load or validate building map from " << DEFAULT_MAP_PATH << "\n";
+        char errMsg[256];
+        safeCopyStr(errMsg, sizeof(errMsg), "Fatal Error: Failed to load or validate building map from ");
+        appendStr(errMsg, sizeof(errMsg), DEFAULT_MAP_PATH);
+        cerr << errMsg << "\n";
+        showGuiStartupError(errMsg);
         freeBuildingMap();
         return 1;
     }
     if (!loadInitialStateFromFile(DEFAULT_INIT_PATH)) {
-        cerr << "Fatal Error: Failed to load valid initial state from " << DEFAULT_INIT_PATH << "\n";
+        char errMsg[256];
+        safeCopyStr(errMsg, sizeof(errMsg), "Fatal Error: Failed to load valid initial state from ");
+        appendStr(errMsg, sizeof(errMsg), DEFAULT_INIT_PATH);
+        cerr << errMsg << "\n";
+        showGuiStartupError(errMsg);
         freeBuildingMap();
         return 1;
     }
     if (!validateStartingRoom(g_startFloor, g_startRoom)) {
-        cerr << "Fatal Error: Invalid starting room F" << g_startFloor
-             << "-R" << g_startRoom << "\n";
+        char errMsg[256];
+        safeCopyStr(errMsg, sizeof(errMsg), "Fatal Error: Invalid starting room F");
+        appendInt(errMsg, sizeof(errMsg), g_startFloor);
+        appendStr(errMsg, sizeof(errMsg), "-R");
+        appendInt(errMsg, sizeof(errMsg), g_startRoom);
+        cerr << errMsg << "\n";
+        showGuiStartupError(errMsg);
         freeBuildingMap();
         return 1;
     }
 
-    runSimulationLoop(DEFAULT_SAVE_PATH, DEFAULT_SUMMARY_PATH);
+    int exitCode = runGuiSimulation(DEFAULT_SAVE_PATH, DEFAULT_SUMMARY_PATH);
 
     freeBuildingMap();
-    return 0;
+    return exitCode;
 }
