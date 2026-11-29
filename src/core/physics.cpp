@@ -7,9 +7,9 @@ using namespace std;
 static void appendRoomPairMsg(char* out, int size, const char* prefix, int f1, int r1, int f2, int r2) {
     char tag1[12];
     char tag2[12];
-    buildRoomTag(tag1, sizeof(tag1), f1, r1);
-    buildRoomTag(tag2, sizeof(tag2), f2, r2);
-    safeCopyStr(out, size, prefix);
+    buildRoomTag(tag1, sizeof(tag1), f1, r1); // util.cpp mein likha hai
+    buildRoomTag(tag2, sizeof(tag2), f2, r2); 
+    safeCopyStr(out, size, prefix);           //out mein hai: "Blocked by solid wall (#) between "
     appendStr(out, size, tag1);
     appendStr(out, size, " and ");
     appendStr(out, size, tag2);
@@ -22,7 +22,7 @@ void applyResourceDelta(int* energy, int* timeLeft, int deltaEnergy, int deltaTi
         g_time = MAX_TIME;
         return;
     }
-    if (energy != nullptr) *energy = clampInt(*energy + deltaEnergy, MIN_RESOURCE, MAX_RESOURCE);
+    if (energy != nullptr) *energy = clampInt(*energy + deltaEnergy, MIN_RESOURCE, MAX_RESOURCE);  //util.cpp mein likha hai
     if (timeLeft != nullptr) *timeLeft = clampInt(*timeLeft + deltaTime, MIN_RESOURCE, MAX_TIME);
 }
 
@@ -140,6 +140,7 @@ bool executeMoveTransition(int targetFloor, int targetRoom, char* outMsg, int ms
             removeInventoryItem("Emergency Access Card");
         }
     }
+
     applyResourceDelta(&g_energy, &g_time, -eCost, -tCost);
 
     char prevTag[12];

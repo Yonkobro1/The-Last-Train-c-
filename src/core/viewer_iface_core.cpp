@@ -33,7 +33,7 @@ void displayFacilityMap() {
     buildRoomTag(token, sizeof(token), f, r);
 
     for (int row = 0; row < g_gridRows; ++row) {
-        const char* line = g_asciiGrid[row];
+        const char* line = g_asciiGrid[row];  //const isliye ke asli map array ko modify nahi karna
         int offset = findSubstrIndex(line, 0, token);
         if (offset >= 0) {
             for (int col = 0; col < g_gridCols; ++col) {
