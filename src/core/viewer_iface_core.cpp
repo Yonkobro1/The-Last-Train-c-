@@ -42,6 +42,12 @@ static const COLORREF CLR_BTN_HOVER    = RGB(0xE5, 0xD9, 0xF5);
 static const COLORREF CLR_SKIN_TONE    = RGB(0xFA, 0xD6, 0xB8);
 static const COLORREF CLR_CAT_AMBER    = RGB(0xF2, 0xB4, 0x5A);
 static const COLORREF CLR_CAT_PINK     = RGB(0xF4, 0x8F, 0xA8);
+static const COLORREF CLR_DANGER_BG    = RGB(58, 18, 26);
+static const COLORREF CLR_DANGER_PANEL = RGB(238, 206, 214);
+static const COLORREF CLR_DANGER_ROOM  = RGB(245, 214, 222);
+static const COLORREF CLR_DANGER_BORD  = RGB(196, 56, 72);
+static const COLORREF CLR_DANGER_HDR   = RGB(92, 24, 40);
+static const COLORREF CLR_VIGNETTE_RED = RGB(205, 24, 40);
 
 // ============================================================================
 // Button & Modal Action Constants
@@ -62,6 +68,7 @@ static const int MAX_CMD_HIST           = 32;
 static const int MAX_LOG_LINES          = 3;
 static const int UI_INVENTORY_DISPLAY_CAP = (MAX_INVENTORY > 12) ? 12 : MAX_INVENTORY;
 static const int IDC_CMD_EDIT           = 1001;
+static const UINT_PTR TIMER_DANGER_PULSE = 1;
 
 // ============================================================================
 // Procedural Global GUI State (Zero Classes / Structs / STL Containers)
@@ -153,11 +160,68 @@ static bool g_hoverClear    = false;
 static int  g_hoverModalBtn = -1;
 static bool g_trackingMouse = false;
 
+// Progressive low-health / low-time danger state & pulse animation
+static float g_dangerLevel     = 0.0f;
+static float g_dangerPulse     = 0.0f;
+static int   g_pulsePhase      = 0;
+static bool  g_pulseTimerActive = false;
+
 // ============================================================================
 // Forward Declarations
 // ============================================================================
 static void executeGuiCommand(const char* rawCmd);
 static void triggerRepaint();
+
+static float clampFloat(float val, float minVal, float maxVal) {
+    if (val < minVal) return minVal;
+    if (val > maxVal) return maxVal;
+    return val;
+}
+
+static float computeDangerLevel() {
+    if (g_godMode) return 0.0f;
+    float eRatio = clampFloat((float)g_energy / (float)MAX_RESOURCE, 0.0f, 1.0f);
+    float tRatio = clampFloat((float)g_time / (float)DEFAULT_TIME, 0.0f, 1.0f);
+    float minRatio = (eRatio < tRatio) ? eRatio : tRatio;
+    return clampFloat(1.0f - minRatio, 0.0f, 1.0f);
+}
+
+static COLORREF lerpColor(COLORREF a, COLORREF b, float t) {
+    float k = clampFloat(t, 0.0f, 1.0f);
+    int ar = (int)GetRValue(a), ag = (int)GetGValue(a), ab = (int)GetBValue(a);
+    int br = (int)GetRValue(b), bg = (int)GetGValue(b), bb = (int)GetBValue(b);
+    int r = ar + (int)((float)(br - ar) * k + 0.5f);
+    int g = ag + (int)((float)(bg - ag) * k + 0.5f);
+    int bl = ab + (int)((float)(bb - ab) * k + 0.5f);
+    return RGB(clampInt(r, 0, 255), clampInt(g, 0, 255), clampInt(bl, 0, 255));
+}
+
+static float getPanelTintAmount() {
+    if (g_dangerLevel <= 0.40f) return 0.0f;
+    return clampFloat((g_dangerLevel - 0.40f) / 0.60f, 0.0f, 1.0f);
+}
+
+static COLORREF getPanelSurfaceColor() {
+    return lerpColor(CLR_CARD_WHITE, CLR_DANGER_PANEL, getPanelTintAmount() * 0.80f);
+}
+
+static COLORREF getPanelBorderColor() {
+    return lerpColor(CLR_BORDER_LILAC, CLR_DANGER_BORD, getPanelTintAmount() * 0.85f);
+}
+
+static void updateDangerPulseTimer() {
+    if (g_hwnd == nullptr) return;
+    bool shouldPulse = (g_dangerLevel >= 0.70f && g_running != 0 && !g_showOutcomeOverlay);
+    if (shouldPulse && !g_pulseTimerActive) {
+        SetTimer(g_hwnd, TIMER_DANGER_PULSE, 110, nullptr);
+        g_pulseTimerActive = true;
+    } else if (!shouldPulse && g_pulseTimerActive) {
+        KillTimer(g_hwnd, TIMER_DANGER_PULSE);
+        g_pulseTimerActive = false;
+        g_pulsePhase = 0;
+        g_dangerPulse = 0.0f;
+    }
+}
 
 static void pushFeedbackLog(const char* msg, bool isSuccess) {
     if (msg == nullptr || msg[0] == '\0') return;
@@ -1351,8 +1415,13 @@ static void drawRoomVisualSprites(HDC hdc, int f, int r, const RECT& rc, bool is
 
 static void drawHeaderBar(HDC hdc, int clientW) {
     int hdrH = (g_leftPanelRect.top >= 60) ? 56 : 50;
-    fillRectSolid(hdc, 0, 0, clientW, hdrH - 2, CLR_HEADER_PLUM);
-    fillRectSolid(hdc, 0, hdrH - 2, clientW, hdrH, CLR_GOLD);
+    float tint = getPanelTintAmount();
+    COLORREF hdrBg = lerpColor(CLR_HEADER_PLUM, CLR_DANGER_HDR, tint * 0.85f);
+    COLORREF hdrAccent = (g_dangerLevel >= 0.70f)
+        ? lerpColor(CLR_CORAL, RGB(235, 36, 56), g_dangerPulse)
+        : lerpColor(CLR_GOLD, CLR_CORAL, tint * 0.75f);
+    fillRectSolid(hdc, 0, 0, clientW, hdrH - 2, hdrBg);
+    fillRectSolid(hdc, 0, hdrH - 2, clientW, hdrH, hdrAccent);
 
     int midY = (hdrH - 2) / 2;
     drawTrainSprite(hdc, 30, midY, 16, 8, g_trainKey, g_trainBoarded);
@@ -1388,12 +1457,23 @@ static void drawHeaderBar(HDC hdc, int clientW) {
     appendStr(locBuf, sizeof(locBuf), roomName);
     drawPillBadge(hdc, rightEdge - 265, pillY1, rightEdge, pillY2, locBuf,
                   CLR_CARD_WHITE, CLR_GOLD, CLR_HEADER_PLUM, g_fontSmallBold);
+    rightEdge -= 275;
+
+    if (g_dangerLevel >= 0.70f && rightEdge - 228 >= 520) {
+        COLORREF critBg = lerpColor(CLR_CORAL, RGB(235, 36, 56), g_dangerPulse);
+        COLORREF critBorder = lerpColor(CLR_CARD_WHITE, CLR_GOLD, g_dangerPulse);
+        drawPillBadge(hdc, rightEdge - 228, pillY1, rightEdge, pillY2,
+                      "CRITICAL: LOW ENERGY / TIME",
+                      critBg, critBorder, CLR_CARD_WHITE, g_fontSmallBold);
+    }
 }
 
 static void drawBlueprintPanel(HDC hdc) {
+    COLORREF panelSurf = getPanelSurfaceColor();
+    COLORREF panelBord = getPanelBorderColor();
     fillRoundBox(hdc, g_leftPanelRect.left, g_leftPanelRect.top,
                  g_leftPanelRect.right, g_leftPanelRect.bottom, 14,
-                 CLR_CARD_WHITE, CLR_BORDER_LILAC, 1);
+                 panelSurf, panelBord, 1);
 
     int hdrX = g_leftPanelRect.left + 16;
     int hdrY = g_leftPanelRect.top + 8;
@@ -1607,8 +1687,9 @@ static void drawBlueprintPanel(HDC hdc) {
             bool isHover = (g_hoverFloor == f && g_hoverRoom == r);
             bool isInsp  = g_inspected[f - 1][r - 1];
 
-            COLORREF fillClr = CLR_CARD_CREAM;
-            COLORREF bordClr = CLR_BORDER_LILAC;
+            float tint = getPanelTintAmount();
+            COLORREF fillClr = (tint > 0.0f) ? lerpColor(CLR_CARD_CREAM, CLR_DANGER_ROOM, tint * 0.55f) : CLR_CARD_CREAM;
+            COLORREF bordClr = (tint > 0.0f) ? lerpColor(CLR_BORDER_LILAC, CLR_CORAL, tint * 0.75f) : CLR_BORDER_LILAC;
             int bordW = 1;
 
             if (isPlayer) {
@@ -1620,8 +1701,8 @@ static void drawBlueprintPanel(HDC hdc) {
                 bordClr = g_roomUsesEmg[f - 1][r - 1] ? CLR_GOLD : CLR_EMERALD;
                 bordW = isHover ? 3 : 2;
             } else if (isInsp) {
-                fillClr = CLR_CARD_INSP;
-                bordClr = isHover ? CLR_PLUM_SOFT : CLR_BORDER_LILAC;
+                fillClr = (tint > 0.0f) ? lerpColor(CLR_CARD_INSP, CLR_DANGER_ROOM, tint * 0.55f) : CLR_CARD_INSP;
+                bordClr = isHover ? CLR_PLUM_SOFT : bordClr;
                 bordW = isHover ? 2 : 1;
             } else if (isHover) {
                 fillClr = CLR_BTN_BG;
@@ -1729,7 +1810,7 @@ static void drawSidebar(HDC hdc) {
     // ------------------------------------------------------------------------
     fillRoundBox(hdc, g_teleCardRect.left, g_teleCardRect.top,
                  g_teleCardRect.right, g_teleCardRect.bottom, 12,
-                 CLR_CARD_WHITE, CLR_BORDER_LILAC, 1);
+                 getPanelSurfaceColor(), getPanelBorderColor(), 1);
     int tx1 = g_teleCardRect.left + 14;
     int tx2 = g_teleCardRect.right - 14;
     drawTextBox(hdc, tx1, g_teleCardRect.top + 6, tx2, g_teleCardRect.top + 26,
@@ -1754,7 +1835,7 @@ static void drawSidebar(HDC hdc) {
     // ------------------------------------------------------------------------
     fillRoundBox(hdc, g_cluesCardRect.left, g_cluesCardRect.top,
                  g_cluesCardRect.right, g_cluesCardRect.bottom, 12,
-                 CLR_CARD_WHITE, CLR_BORDER_LILAC, 1);
+                 getPanelSurfaceColor(), getPanelBorderColor(), 1);
     int cx1 = g_cluesCardRect.left + 14;
     int cx2 = g_cluesCardRect.right - 14;
     drawTextBox(hdc, cx1, g_cluesCardRect.top + 6, cx2, g_cluesCardRect.top + 24,
@@ -1817,7 +1898,7 @@ static void drawSidebar(HDC hdc) {
     // ------------------------------------------------------------------------
     fillRoundBox(hdc, g_invCardRect.left, g_invCardRect.top,
                  g_invCardRect.right, g_invCardRect.bottom, 12,
-                 CLR_CARD_WHITE, CLR_BORDER_LILAC, 1);
+                 getPanelSurfaceColor(), getPanelBorderColor(), 1);
 
     int ix1 = g_invCardRect.left + 14;
     int ix2 = g_invCardRect.right - 14;
@@ -1869,7 +1950,7 @@ static void drawSidebar(HDC hdc) {
     // ------------------------------------------------------------------------
     fillRoundBox(hdc, g_actionsCardRect.left, g_actionsCardRect.top,
                  g_actionsCardRect.right, g_actionsCardRect.bottom, 12,
-                 CLR_CARD_WHITE, CLR_BORDER_LILAC, 1);
+                 getPanelSurfaceColor(), getPanelBorderColor(), 1);
 
     int ax1 = g_actionsCardRect.left + 14;
     int ax2 = g_actionsCardRect.right - 14;
@@ -1927,7 +2008,7 @@ static void drawSidebar(HDC hdc) {
 static void drawBottomBar(HDC hdc) {
     fillRoundBox(hdc, g_bottomBarRect.left, g_bottomBarRect.top,
                  g_bottomBarRect.right, g_bottomBarRect.bottom, 12,
-                 CLR_CARD_WHITE, CLR_BORDER_LILAC, 1);
+                 getPanelSurfaceColor(), getPanelBorderColor(), 1);
 
     // 3-Line Rolling Feedback Log Container
     int fbX1 = g_bottomBarRect.left + 12;
@@ -2189,9 +2270,91 @@ static void drawHelpModal(HDC hdc) {
     drawModalButtons(hdc);
 }
 
+static void drawDangerVignette(HDC hdc, int clientW, int clientH) {
+    if (g_dangerLevel <= 0.25f) return;
+
+    float vig = clampFloat((g_dangerLevel - 0.25f) / 0.75f, 0.0f, 1.0f);
+    float pulseBoost = (g_dangerLevel >= 0.70f) ? g_dangerPulse : 0.0f;
+
+    if (g_bufBits != nullptr && g_bufW > 0 && g_bufH > 0) {
+        GdiFlush();
+        int w = (clientW < g_bufW) ? clientW : g_bufW;
+        int h = (clientH < g_bufH) ? clientH : g_bufH;
+        int edgeBand = 14 + (int)(36.0f * vig + 8.0f * pulseBoost);
+        float maxAlpha = clampFloat(0.24f + 0.44f * vig + 0.14f * pulseBoost, 0.0f, 0.80f);
+        int vr = (int)GetRValue(CLR_VIGNETTE_RED);
+        int vg = (int)GetGValue(CLR_VIGNETTE_RED);
+        int vb = (int)GetBValue(CLR_VIGNETTE_RED);
+
+        for (int y = 0; y < h; ++y) {
+            int dy = (y < h - 1 - y) ? y : (h - 1 - y);
+            for (int x = 0; x < w; ++x) {
+                int dx = (x < w - 1 - x) ? x : (w - 1 - x);
+                int d = (dx < dy) ? dx : dy;
+                if (d >= edgeBand) {
+                    if (dy >= edgeBand && x < w - edgeBand) {
+                        x = w - edgeBand - 1;
+                    }
+                    continue;
+                }
+                float t = 1.0f - (float)d / (float)edgeBand;
+                float alpha = maxAlpha * t * t;
+                float inv = 1.0f - alpha;
+                DWORD px = g_bufBits[y * g_bufW + x];
+                int r = (int)(((px >> 16) & 0xFF) * inv + vr * alpha);
+                int g = (int)(((px >> 8) & 0xFF) * inv + vg * alpha);
+                int b = (int)((px & 0xFF) * inv + vb * alpha);
+                if (r > 255) r = 255;
+                if (g > 255) g = 255;
+                if (b > 255) b = 255;
+                g_bufBits[y * g_bufW + x] = ((DWORD)r << 16) | ((DWORD)g << 8) | (DWORD)b;
+            }
+        }
+    }
+
+    COLORREF liveEdge = lerpColor(CLR_CORAL, RGB(240, 36, 56), pulseBoost * 0.85f);
+    int outerRings = 2 + (int)(4.0f * vig + 0.5f) + ((g_dangerLevel >= 0.70f) ? 2 : 0);
+    for (int i = 0; i < outerRings; ++i) {
+        float ringFade = 1.0f - (float)i / (float)(outerRings + 1);
+        float blendT = clampFloat((0.35f + 0.65f * vig) * ringFade, 0.0f, 1.0f);
+        COLORREF ringClr = lerpColor(CLR_DANGER_BORD, liveEdge, blendT);
+        HBRUSH br = CreateSolidBrush(ringClr);
+        if (br != nullptr) {
+            RECT rr = { i, i, clientW - i, clientH - i };
+            if (rr.right > rr.left && rr.bottom > rr.top) {
+                FrameRect(hdc, &rr, br);
+            }
+            DeleteObject(br);
+        }
+    }
+
+    int panelRings = 1 + (int)(2.5f * vig + 0.5f);
+    for (int i = 0; i < panelRings; ++i) {
+        float ringFade = 1.0f - (float)i / (float)(panelRings + 1);
+        float blendT = clampFloat((0.30f + 0.70f * vig) * ringFade, 0.0f, 1.0f);
+        COLORREF panelRingClr = lerpColor(CLR_DANGER_BORD, liveEdge, blendT);
+        HBRUSH br = CreateSolidBrush(panelRingClr);
+        if (br != nullptr) {
+            RECT pr = {
+                g_leftPanelRect.left - 1 - i,
+                g_leftPanelRect.top - 1 - i,
+                g_leftPanelRect.right + 1 + i,
+                g_leftPanelRect.bottom + 1 + i
+            };
+            if (pr.left >= 0 && pr.top >= 0 && pr.right <= clientW && pr.bottom <= clientH) {
+                FrameRect(hdc, &pr, br);
+            }
+            DeleteObject(br);
+        }
+    }
+}
+
 static void renderFrame(HDC targetDC, int clientW, int clientH) {
     ensureBackBuffer(targetDC, clientW, clientH);
     if (g_bufDC == nullptr) return;
+
+    g_dangerLevel = computeDangerLevel();
+    updateDangerPulseTimer();
 
     computeReachabilityMatrix();
     computeLayout(clientW, clientH);
@@ -2204,11 +2367,13 @@ static void renderFrame(HDC targetDC, int clientW, int clientH) {
         }
     }
 
-    fillRectSolid(g_bufDC, 0, 0, clientW, clientH, CLR_BG_LAVENDER);
+    COLORREF canvasBg = lerpColor(CLR_BG_LAVENDER, CLR_DANGER_BG, g_dangerLevel);
+    fillRectSolid(g_bufDC, 0, 0, clientW, clientH, canvasBg);
     drawHeaderBar(g_bufDC, clientW);
     drawBlueprintPanel(g_bufDC);
     drawSidebar(g_bufDC);
     drawBottomBar(g_bufDC);
+    drawDangerVignette(g_bufDC, clientW, clientH);
 
     if (g_showOutcomeOverlay) {
         drawOutcomeModal(g_bufDC);
@@ -2654,6 +2819,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             break;
         }
 
+        case WM_TIMER: {
+            if (wParam == TIMER_DANGER_PULSE) {
+                g_pulsePhase = (g_pulsePhase + 1) % 16;
+                int dist = (g_pulsePhase <= 8) ? g_pulsePhase : (16 - g_pulsePhase);
+                g_dangerPulse = (float)dist / 8.0f;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            break;
+        }
+
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -2679,6 +2855,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
 
         case WM_DESTROY: {
+            if (g_pulseTimerActive) {
+                KillTimer(hwnd, TIMER_DANGER_PULSE);
+                g_pulseTimerActive = false;
+            }
             if (g_hEdit != nullptr && g_origEditProc != nullptr) {
                 SetWindowLongPtrA(g_hEdit, GWLP_WNDPROC, (LONG_PTR)g_origEditProc);
                 g_origEditProc = nullptr;
